@@ -1,50 +1,82 @@
 # gh-bucket-experimental
 
-> Experimental. Expect breaking changes before `1.0`.
+Combine parallel Git branches or GitHub pull requests into one tested tree without stacking branches.
 
-Combine parallel Git branches or GitHub pull requests into one tree without stacking every branch.
+> Experimental. Expect breaking changes before 1.0.
 
-Uses `git merge-tree --write-tree` in memory. Your working tree stays untouched, conflicts point to the exact PRs and files, and clean sets fold into a shareable `gb1_` token.
+[![Release](https://img.shields.io/github/v/release/TheGreatAxios/gh-bucket-experimental)](https://github.com/TheGreatAxios/gh-bucket-experimental/releases)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](LICENSE-MIT)
 
-Requires Git >= 2.40 (and `gh` for `gh-bucket`).
+## Quickstart
+
+```sh
+git fetch origin '+refs/pull/*/head:refs/remotes/origin/pr/*'
+gh bucket-experimental create --pr 12,15 --stack 72 --exclude 71
+gh bucket-experimental checkout gb1_... --out ./qa-build
+gh bucket-experimental check gb1_... --cmd "cargo test" --bisect
+gh bucket-experimental land gb1_... --method squash --apply
+```
+
+```text
+╭──────────────────────────────────────────────────────────────╮
+│ bucket checkout                                              │
+│ verified             PASS  (BYTE-IDENTICAL)                  │
+│ out_dir             ./qa-build                               │
+│ expected_tree_sha   4b825dc642cb6eb9a060e54bf8d69288fbee4904 │
+│ disk_tree_sha       4b825dc642cb6eb9a060e54bf8d69288fbee4904 │
+│ elapsed_ms          12.40                                    │
+╰──────────────────────────────────────────────────────────────╯
+```
 
 ## Install
+
+Requires Git 2.40 or newer and the GitHub CLI (or use git bucket for non-GitHub repos).
 
 ```sh
 gh extension install TheGreatAxios/gh-bucket-experimental
 ```
 
-Or build from source (Rust 1.91+):
+Or build from source with Rust 1.91 or newer:
 
 ```sh
 cargo install --path crates/git-bucket
 cargo install --path crates/gh-bucket
 ```
 
-## Usage
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| create | Combine branches or PRs onto a base commit and print a shareable token. |
+| inspect | Show the members, commits, and stack links inside a token. |
+| add / drop | Add a branch or remove a PR and its dependents without rebasing. |
+| checkout | Write the combined tree to a folder and verify its exact tree hash. |
+| check | Test merge order, run a test command, and bisect failures. |
+| pin / pins | Save, list, or compare named tokens locally. |
+| push / land | Push branch updates or enqueue ready PRs in GitHub Merge Queue. |
+
+Run gh bucket-experimental --help for all flags, or --llms for agent docs.
+
+## Output and Design
+
+- Shows clean summary cards and tables in a terminal. Outputs compact TOON when piped, or JSON with --json.
+- Merges branches in memory so your working tree stays clean. Conflicts name the exact PRs and files.
+- Uses zero unsafe Rust code, stops on conflicts unless forced, and checks byte-identical tree hashes on checkout.
+- See [docs/IDEOLOGY_AND_PRIOR_ART.md](docs/IDEOLOGY_AND_PRIOR_ART.md) for the design model.
+
+## Development
 
 ```sh
-# Fetch open PR heads locally
-git fetch origin '+refs/pull/*/head:refs/remotes/origin/pr/*'
-
-# Fold PRs and GitHub Stacks into a gb1_ token (exits non-zero on conflict unless --force)
-gh bucket-experimental create --pr 12,15 --stack 72 --exclude 71
-
-# Materialize the exact combined tree into a clean folder
-gh bucket-experimental checkout gb1_... --out ./qa-build
-
-# Drop a PR with zero rebases
-gh bucket-experimental drop --token gb1_... --pr 15
-
-# Verify merge order and bisect a failing test command
-gh bucket-experimental check gb1_... --cmd "cargo test" --bisect
-
-# Enqueue Wave 1 in GitHub Merge Queue
-gh bucket-experimental land gb1_... --method squash --apply
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
-
-For non-GitHub repos, use `git bucket` with the same `gb1_` tokens. Run `--help` or `--llms` on either CLI for all subcommands and flags.
 
 ## License
 
-Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
+Licensed under either of:
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or <http://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([LICENSE-MIT](LICENSE-MIT) or <http://opensource.org/licenses/MIT>)
+
+at your option.

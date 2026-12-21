@@ -1,4 +1,3 @@
-use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,6 +16,7 @@ use bucket_core::types::{
 };
 use clap::Args;
 use serde::Serialize;
+use squelch::style::{Align, Badge, Card, Palette, Style, Table};
 use squelch::{Squelch, SquelchArgs};
 use thiserror::Error;
 
@@ -651,15 +651,7 @@ pub fn run_checkout(args: &CheckoutArgs, squelch: &SquelchArgs) -> Result<(), Cl
         elapsed_ms,
     };
 
-    emit_output(squelch, &out, |o| {
-        format!(
-            "out_dir:            {}\nexpected_tree_sha:  {}\ndisk_tree_sha:      {}\nverified:           PASS (BYTE-IDENTICAL)\nelapsed_ms:         {:.2}",
-            o.out_dir.display(),
-            o.expected_tree_sha,
-            o.disk_tree_sha,
-            o.elapsed_ms
-        )
-    })
+    emit_output(squelch, &out, format_checkout_human)
 }
 
 /// Verifies order independence, optionally runs `--cmd` in an isolated checkout,
@@ -754,15 +746,7 @@ pub fn run_pin(args: &PinArgs, squelch: &SquelchArgs) -> Result<(), CliError> {
         member_count: manifest.members().len(),
         token: args.token.clone(),
     };
-    emit_output(squelch, &out, |o| {
-        format!(
-            "pinned '{}' ({} members, tree {}) -> {}",
-            o.name,
-            o.member_count,
-            o.tree_sha.short(),
-            o.file.display()
-        )
-    })
+    emit_output(squelch, &out, format_pin_human)
 }
 
 /// Lists saved pins or diffs two named pins.
@@ -795,22 +779,7 @@ pub fn run_pins(args: &PinsArgs, squelch: &SquelchArgs) -> Result<(), CliError> 
 
     let file_display = args.file.display().to_string();
     emit_output(squelch, &pins_file, |pf| {
-        if pf.pins.is_empty() {
-            return format!("no pins recorded in {file_display}");
-        }
-        let mut s = format!("{:<18} {:<8} {:<12} REPO\n", "PIN", "MEMBERS", "TREE");
-        for (name, entry) in &pf.pins {
-            let repo_label = entry.repo.as_ref().map_or("(local)", RepoId::as_str);
-            let _ = writeln!(
-                s,
-                "{:<18} {:<8} {:<12} {}",
-                name.as_str(),
-                entry.member_count,
-                entry.tree_sha.short(),
-                repo_label
-            );
-        }
-        s.trim_end_matches('\n').to_owned()
+        format_pins_list_human(pf, &file_display)
     })
 }
 
@@ -1075,306 +1044,583 @@ fn load_pins_or_default(path: &Path) -> Result<PinsFile, CliError> {
     Ok(pins::parse_pins(&raw)?)
 }
 
+fn styled_muted(text: &str) -> String {
+    Style::new().fg(Palette::MUTED).render(text)
+}
+
+fn styled_bold(text: &str) -> String {
+    Style::new().bold().render(text)
+}
+
+fn styled_accent(text: &str) -> String {
+    Style::new().fg(Palette::ACCENT).bold().render(text)
+}
+
+fn styled_kv(label: &str, value: &str) -> String {
+    format!("{}  {value}", styled_muted(&format!("{label:<18}")))
+}
+
+fn section_heading(title: &str, count: usize) -> String {
+    format!(
+        "{} {}",
+        styled_accent(title),
+        styled_muted(&format!("({count})"))
+    )
+}
+
+fn status_badge(label: &str, color: squelch::style::Color) -> String {
+    Badge::new(label).fg(color).render()
+}
+
 fn format_inspect_human(out: &InspectOutput) -> String {
     let manifest = &out.manifest;
-    let mut s = String::new();
     let repo_label = manifest.repo().map_or("(offline/local)", RepoId::as_str);
-    let _ = writeln!(s, "repo:       {repo_label}");
-    let _ = writeln!(s, "base_sha:   {}", manifest.base_sha());
-    let _ = writeln!(s, "tree_sha:   {}", manifest.tree_sha());
-    let _ = writeln!(s, "members:    {}", manifest.members().len());
-    let _ = writeln!(s, "edges:      {}", manifest.edges().len());
-    let _ = writeln!(s, "token_len:  {} chars", out.token_len);
-    let _ = writeln!(s);
-    let _ = writeln!(s, "{:<8} {:<12} BRANCH", "PR", "HEAD");
-    for member in manifest.members() {
-        let pr_label = member
-            .pr
-            .map_or_else(|| "-".to_string(), |pr| format!("#{pr}"));
-        let _ = writeln!(
-            s,
-            "{pr_label:<8} {:<12} {}",
-            member.head_sha.short(),
-            member.branch
-        );
-    }
-    if !manifest.edges().is_empty() {
-        let _ = writeln!(s);
-        let _ = writeln!(s, "Mini-stack edges (after -> member):");
-        for edge in manifest.edges() {
-            let _ = writeln!(s, "  {} -> {}", edge.after, edge.member);
+    let card = Card::new("bucket inspect")
+        .line(styled_kv("repo", &styled_bold(repo_label)))
+        .line(styled_kv("base_sha", manifest.base_sha().as_str()))
+        .line(styled_kv("tree_sha", manifest.tree_sha().as_str()))
+        .line(styled_kv(
+            "members",
+            &styled_bold(&manifest.members().len().to_string()),
+        ))
+        .line(styled_kv("edges", &manifest.edges().len().to_string()))
+        .line(styled_kv("token_len", &format!("{} chars", out.token_len)))
+        .render();
+
+    let mut sections = vec![card];
+    if !manifest.members().is_empty() {
+        let mut table = Table::new(["PR", "HEAD", "Branch"]).align_col(0, Align::Right);
+        for member in manifest.members() {
+            let pr_label = member
+                .pr
+                .map_or_else(|| styled_muted("-"), |pr| styled_accent(&format!("#{pr}")));
+            table = table.row([
+                pr_label,
+                styled_muted(member.head_sha.short()),
+                styled_bold(member.branch.as_str()),
+            ]);
         }
+        sections.push(format!(
+            "{}\n{}",
+            section_heading("Members", manifest.members().len()),
+            table.render()
+        ));
     }
-    s.trim_end_matches('\n').to_owned()
+
+    if !manifest.edges().is_empty() {
+        let mut edges_table = Table::new(["After", "Member"]);
+        for edge in manifest.edges() {
+            edges_table = edges_table.row([edge.after.as_str(), edge.member.as_str()]);
+        }
+        sections.push(format!(
+            "{}\n{}",
+            section_heading("Mini-stack Edges", manifest.edges().len()),
+            edges_table.render()
+        ));
+    }
+
+    sections.join("\n\n")
 }
 
 fn format_mutation_human(out: &MutationOutput) -> String {
-    let mut s = String::new();
     let pr_suffix = out.pr.map_or(String::new(), |pr| format!(" (PR #{pr})"));
-    let _ = writeln!(s, "action:     {} {}{pr_suffix}", out.action, out.branch);
+    let action_badge = if out.action == "add" {
+        status_badge("ADD", Palette::SUCCESS)
+    } else {
+        status_badge("DROP", Palette::WARN)
+    };
+    let mut card = Card::new(format!("bucket {}", out.action)).line(styled_kv(
+        "action",
+        &format!(
+            "{action_badge} {}{pr_suffix}",
+            styled_bold(out.branch.as_str())
+        ),
+    ));
     if !out.cascade_dropped.is_empty() {
-        let _ = writeln!(
-            s,
-            "cascaded:   {}",
-            format_branch_list(&out.cascade_dropped)
-        );
+        card = card.line(styled_kv(
+            "cascaded",
+            &format_branch_list(&out.cascade_dropped),
+        ));
     }
-    let _ = writeln!(s, "members:    {}", out.member_count);
-    let _ = writeln!(s, "tree_sha:   {}", out.tree_sha);
-    let _ = writeln!(s, "commit_sha: {}", out.commit_sha);
-    let _ = writeln!(s, "elapsed_ms: {:.2}", out.elapsed_ms);
-    let _ = writeln!(s, "token_len:  {} chars", out.token_len);
-    let _ = write!(s, "token:      {}", out.token);
-    s
+    let summary = card
+        .line(styled_kv(
+            "members",
+            &styled_bold(&out.member_count.to_string()),
+        ))
+        .line(styled_kv("tree_sha", out.tree_sha.as_str()))
+        .line(styled_kv("commit_sha", out.commit_sha.as_str()))
+        .line(styled_kv("elapsed_ms", &format!("{:.2}", out.elapsed_ms)))
+        .line(styled_kv("token_len", &format!("{} chars", out.token_len)))
+        .render();
+
+    format!("{summary}\n\n{} {}", styled_muted("token:"), out.token)
+}
+
+fn format_checkout_human(out: &CheckoutOutput) -> String {
+    let badge = if out.verified {
+        format!(
+            "{} {}",
+            status_badge("PASS", Palette::SUCCESS),
+            styled_muted("(BYTE-IDENTICAL)")
+        )
+    } else {
+        status_badge("FAIL", Palette::ERROR)
+    };
+    Card::new("bucket checkout")
+        .line(styled_kv("verified", &badge))
+        .line(styled_kv("out_dir", &out.out_dir.display().to_string()))
+        .line(styled_kv(
+            "expected_tree_sha",
+            out.expected_tree_sha.as_str(),
+        ))
+        .line(styled_kv("disk_tree_sha", out.disk_tree_sha.as_str()))
+        .line(styled_kv("elapsed_ms", &format!("{:.2}", out.elapsed_ms)))
+        .render()
+}
+
+fn format_pin_human(out: &PinOutput) -> String {
+    let repo_label = out.repo.as_ref().map_or("(local)", RepoId::as_str);
+    Card::new("bucket pin")
+        .line(styled_kv(
+            "pin",
+            &format!(
+                "{} {}",
+                status_badge("PINNED", Palette::SUCCESS),
+                styled_bold(out.name.as_str())
+            ),
+        ))
+        .line(styled_kv("repo", repo_label))
+        .line(styled_kv(
+            "members",
+            &styled_bold(&out.member_count.to_string()),
+        ))
+        .line(styled_kv("tree_sha", out.tree_sha.short()))
+        .line(styled_kv("file", &out.file.display().to_string()))
+        .render()
+}
+
+fn format_pins_list_human(pf: &PinsFile, file_display: &str) -> String {
+    if pf.pins.is_empty() {
+        return styled_muted(&format!("no pins recorded in {file_display}"));
+    }
+    let mut table = Table::new(["Pin", "Members", "Tree", "Repo"]).align_col(1, Align::Right);
+    for (name, entry) in &pf.pins {
+        let repo_label = entry.repo.as_ref().map_or("(local)", RepoId::as_str);
+        table = table.row([
+            styled_bold(name.as_str()),
+            entry.member_count.to_string(),
+            styled_muted(entry.tree_sha.short()),
+            repo_label.to_owned(),
+        ]);
+    }
+    format!(
+        "{}\n{}",
+        section_heading("Pins", pf.pins.len()),
+        table.render()
+    )
 }
 
 fn format_create_human(report: &CreateOutput) -> String {
-    let mut s = String::new();
     let repo_label = report
         .repo
         .as_ref()
         .map_or("(offline/local)", RepoId::as_str);
-    let _ = writeln!(s, "=== bucket create ===");
-    let _ = writeln!(s, "repo:               {repo_label}");
-    let _ = writeln!(
-        s,
-        "base:               {} ({})",
-        report.base_branch, report.base_sha
-    );
-    let _ = writeln!(s, "composable:         {}", report.composable);
-    let _ = writeln!(s, "candidate_members:  {}", report.candidate_members);
-    let _ = writeln!(s, "clean_members:      {}", report.clean_members);
-    let _ = writeln!(s, "conflicts:          {}", report.conflict_count);
-    let _ = writeln!(s, "skipped_dependents: {}", report.skipped_dependents_count);
-    let _ = writeln!(s, "tree_sha:           {}", report.tree_sha);
-    let _ = writeln!(s, "commit_sha:         {}", report.commit_sha);
-    let _ = writeln!(s, "elapsed_ms:         {:.2}", report.elapsed_ms);
-    let oi_label = if report.order_proof.identical {
-        "PASS (BYTE-IDENTICAL)"
+    let composable_badge = if report.composable {
+        status_badge("COMPOSABLE", Palette::SUCCESS)
+    } else if report.forced {
+        status_badge("PARTIAL (FORCED)", Palette::WARN)
     } else {
-        "FAIL (ORDER-DEPENDENT)"
+        status_badge("CONFLICTS", Palette::ERROR)
     };
-    let _ = writeln!(s, "order_independence: {oi_label}");
-    let _ = writeln!(
-        s,
-        "  forward_tree_sha: {}",
-        report.order_proof.forward_tree_sha
-    );
+    let oi_badge = if report.order_proof.identical {
+        format!(
+            "{} {}",
+            status_badge("PASS", Palette::SUCCESS),
+            styled_muted("(BYTE-IDENTICAL)")
+        )
+    } else {
+        format!(
+            "{} {}",
+            status_badge("FAIL", Palette::ERROR),
+            styled_muted("(ORDER-DEPENDENT)")
+        )
+    };
     let rev_label = report
         .order_proof
         .reverse_tree_sha
         .as_ref()
         .map_or("(conflict)", GitOid::as_str);
-    let _ = writeln!(s, "  reverse_tree_sha: {rev_label}");
+
+    let mut card = Card::new("bucket create")
+        .line(styled_kv("status", &composable_badge))
+        .line(styled_kv("repo", &styled_bold(repo_label)))
+        .line(styled_kv(
+            "base",
+            &format!(
+                "{} {}",
+                styled_bold(report.base_branch.as_str()),
+                styled_muted(report.base_sha.short())
+            ),
+        ))
+        .line(styled_kv(
+            "members",
+            &format!(
+                "{} clean / {} candidate ({} conflicts, {} skipped)",
+                styled_bold(&report.clean_members.to_string()),
+                report.candidate_members,
+                report.conflict_count,
+                report.skipped_dependents_count
+            ),
+        ))
+        .line(styled_kv("tree_sha", report.tree_sha.as_str()))
+        .line(styled_kv("commit_sha", report.commit_sha.as_str()))
+        .line(styled_kv("order_proof", &oi_badge))
+        .line(styled_kv(
+            "forward_tree",
+            report.order_proof.forward_tree_sha.short(),
+        ))
+        .line(styled_kv("reverse_tree", rev_label));
     if let Some(ref reason) = report.order_proof.reason {
-        let _ = writeln!(s, "  reason:           {reason}");
+        card = card.line(styled_kv("reason", reason));
     }
+    let summary = card
+        .line(styled_kv(
+            "elapsed_ms",
+            &format!("{:.2}", report.elapsed_ms),
+        ))
+        .line(styled_kv(
+            "token_len",
+            &format!("{} chars", report.token_len),
+        ))
+        .render();
+
+    let mut sections = vec![summary];
 
     if !report.conflicts.is_empty() {
-        let _ = writeln!(s);
-        let _ = writeln!(s, "--- Conflicts ({}) ---", report.conflicts.len());
-        for conflict in &report.conflicts {
-            let pr_prefix = conflict.pr.map_or(String::new(), |pr| format!("PR #{pr} "));
-            let _ = writeln!(s, "  {pr_prefix}({})", conflict.branch);
-            let _ = writeln!(s, "    files: {}", conflict.files.join(", "));
-            for attr in &conflict.attributions {
-                let _ = writeln!(
-                    s,
-                    "    root_partner: {} | files: {}",
-                    format_partner(&attr.partner),
-                    attr.files.join(", ")
-                );
-            }
-        }
+        sections.push(format_conflicts_section(&report.conflicts));
     }
 
     if !report.stack_suggestions.is_empty() {
-        let _ = writeln!(s);
-        let _ = writeln!(
-            s,
-            "--- Stack Suggestions ({}) ---",
-            report.stack_suggestions.len()
-        );
-        for sug in &report.stack_suggestions {
-            let _ = writeln!(
-                s,
-                "  {} vs {} ({}) -> {}",
-                sug.member,
-                format_partner(&sug.partner),
-                sug.files.join(", "),
-                sug.suggested_command
-            );
-        }
+        sections.push(format_stack_suggestions_section(&report.stack_suggestions));
     }
 
     if !report.skipped_dependents.is_empty() {
-        let _ = writeln!(s);
-        let _ = writeln!(
-            s,
-            "--- Skipped Dependents ({}) ---",
-            report.skipped_dependents.len()
-        );
-        for skipped in &report.skipped_dependents {
-            let pr_prefix = skipped.pr.map_or(String::new(), |pr| format!("PR #{pr} "));
-            let _ = writeln!(
-                s,
-                "  {pr_prefix}({}) blocked by {}",
-                skipped.branch, skipped.blocked_by
-            );
-        }
+        sections.push(format_skipped_dependents_section(
+            &report.skipped_dependents,
+        ));
     }
 
-    let _ = writeln!(s);
-    let _ = writeln!(s, "token_len: {} chars", report.token_len);
-    let _ = write!(s, "token: {}", report.token);
-    s
+    sections.push(format!("{} {}", styled_muted("token:"), report.token));
+    sections.join("\n\n")
+}
+
+fn format_conflicts_section(conflicts: &[ConflictReport]) -> String {
+    let mut table =
+        Table::new(["PR", "Branch", "Root Partner", "Files"]).align_col(0, Align::Right);
+    for conflict in conflicts {
+        let pr_label = conflict
+            .pr
+            .map_or_else(|| styled_muted("-"), |pr| styled_accent(&format!("#{pr}")));
+        if conflict.attributions.is_empty() {
+            table = table.row([
+                pr_label,
+                styled_bold(conflict.branch.as_str()),
+                styled_muted("-"),
+                conflict.files.join(", "),
+            ]);
+        } else {
+            for (idx, attr) in conflict.attributions.iter().enumerate() {
+                let row_pr = if idx == 0 {
+                    pr_label.clone()
+                } else {
+                    String::new()
+                };
+                let row_branch = if idx == 0 {
+                    styled_bold(conflict.branch.as_str())
+                } else {
+                    String::new()
+                };
+                table = table.row([
+                    row_pr,
+                    row_branch,
+                    format_partner(&attr.partner),
+                    attr.files.join(", "),
+                ]);
+            }
+        }
+    }
+    format!(
+        "{}\n{}",
+        section_heading("Conflicts", conflicts.len()),
+        table.render()
+    )
+}
+
+fn format_stack_suggestions_section(suggestions: &[StackSuggestion]) -> String {
+    let mut table = Table::new(["Branch", "Partner", "Files", "Suggested Command"]);
+    for sug in suggestions {
+        table = table.row([
+            styled_bold(sug.member.as_str()),
+            format_partner(&sug.partner),
+            sug.files.join(", "),
+            sug.suggested_command.clone(),
+        ]);
+    }
+    format!(
+        "{}\n{}",
+        section_heading("Stack Suggestions", suggestions.len()),
+        table.render()
+    )
+}
+
+fn format_skipped_dependents_section(skipped_dependents: &[SkippedDependent]) -> String {
+    let mut table = Table::new(["PR", "Branch", "Blocked By"]).align_col(0, Align::Right);
+    for skipped in skipped_dependents {
+        let pr_label = skipped
+            .pr
+            .map_or_else(|| styled_muted("-"), |pr| styled_accent(&format!("#{pr}")));
+        table = table.row([
+            pr_label,
+            styled_bold(skipped.branch.as_str()),
+            skipped.blocked_by.as_str().to_owned(),
+        ]);
+    }
+    format!(
+        "{}\n{}",
+        section_heading("Skipped Dependents", skipped_dependents.len()),
+        table.render()
+    )
 }
 
 fn format_check_human(out: &CheckOutput) -> String {
-    let mut s = String::new();
-    let oi = if out.tree_matches_token {
-        "PASS (BYTE-IDENTICAL)"
+    let oi_badge = if out.tree_matches_token {
+        format!(
+            "{} {}",
+            status_badge("PASS", Palette::SUCCESS),
+            styled_muted("(BYTE-IDENTICAL)")
+        )
     } else {
-        "FAIL"
+        status_badge("FAIL", Palette::ERROR)
     };
-    let _ = writeln!(s, "order_independence: {oi}");
-    let _ = writeln!(s, "token_tree_sha:     {}", out.token_tree_sha);
-    let _ = writeln!(
-        s,
-        "forward_tree_sha:   {}",
-        out.order_proof.forward_tree_sha
-    );
     let rev_label = out
         .order_proof
         .reverse_tree_sha
         .as_ref()
         .map_or("(conflict)", GitOid::as_str);
-    let _ = writeln!(s, "reverse_tree_sha:   {rev_label}");
+
+    let mut card = Card::new("bucket check")
+        .line(styled_kv("order_proof", &oi_badge))
+        .line(styled_kv("token_tree_sha", out.token_tree_sha.as_str()))
+        .line(styled_kv(
+            "forward_tree_sha",
+            out.order_proof.forward_tree_sha.as_str(),
+        ))
+        .line(styled_kv("reverse_tree_sha", rev_label));
     if let Some(ref reason) = out.order_proof.reason {
-        let _ = writeln!(s, "order_reason:       {reason}");
+        card = card.line(styled_kv("order_reason", reason));
+    }
+    if let Some(ref run) = out.command_run {
+        let cmd_badge = if run.passed {
+            status_badge("PASS", Palette::SUCCESS)
+        } else {
+            status_badge("FAIL", Palette::ERROR)
+        };
+        card = card.line(styled_kv(
+            "command",
+            &format!(
+                "{cmd_badge} {} {}",
+                styled_muted(&format!(
+                    "(exit {}, {:.2}ms)",
+                    run.exit_code, run.elapsed_ms
+                )),
+                run.command
+            ),
+        ));
     }
 
-    if let Some(ref run) = out.command_run {
-        let status = if run.passed { "PASS" } else { "FAIL" };
-        let _ = writeln!(
-            s,
-            "command:            {status} (exit {}, {:.2}ms) -- {}",
-            run.exit_code, run.elapsed_ms, run.command
-        );
-    }
+    let mut sections = vec![card.render()];
 
     if !out.bisect_steps.is_empty() {
-        let _ = writeln!(s);
-        let _ = writeln!(s, "--- Bisection Trace ---");
+        let mut table = Table::new(["Step", "Outcome", "Prefix", "Reason", "Time"])
+            .align_col(0, Align::Right)
+            .align_col(4, Align::Right);
         for step in &out.bisect_steps {
-            let _ = writeln!(
-                s,
-                "  step {}: {:?} on [{}] ({}, {:.2}ms)",
-                step.step,
-                step.outcome,
-                format_branch_list(&step.prefix),
-                step.reason,
-                step.elapsed_ms
-            );
+            let outcome_badge = match step.outcome {
+                ProbeOutcome::Pass => status_badge("PASS", Palette::SUCCESS),
+                ProbeOutcome::Fail => status_badge("FAIL", Palette::ERROR),
+            };
+            table = table.row([
+                step.step.to_string(),
+                outcome_badge,
+                format!("[{}]", format_branch_list(&step.prefix)),
+                step.reason.to_owned(),
+                styled_muted(&format!("{:.2}ms", step.elapsed_ms)),
+            ]);
         }
+        sections.push(format!(
+            "{}\n{}",
+            section_heading("Bisection Trace", out.bisect_steps.len()),
+            table.render()
+        ));
     }
 
     if let Some(ref verdict) = out.bisect_verdict {
-        let _ = writeln!(s);
-        match verdict {
-            BisectVerdict::Culprit {
-                member,
-                index,
-                runs,
-            } => {
-                let _ = writeln!(
-                    s,
-                    "bisect_verdict: CULPRIT '{member}' (order position {}, confirmed in {runs} runs)",
-                    index + 1
-                );
-            }
-            BisectVerdict::InteractingPair {
-                member_a,
-                member_b,
-                runs,
-            } => {
-                let _ = writeln!(
-                    s,
-                    "bisect_verdict: INTERACTING PAIR '{member_a}' + '{member_b}' (confirmed in {runs} runs)"
-                );
-            }
-            BisectVerdict::BaseAlreadyFails { runs } => {
-                let _ = writeln!(
-                    s,
-                    "bisect_verdict: BASE ALREADY FAILS (confirmed in {runs} runs)"
-                );
-            }
-            BisectVerdict::Flaky { detail, runs } => {
-                let _ = writeln!(s, "bisect_verdict: FLAKY ({detail}, {runs} runs)");
-            }
-            BisectVerdict::Empty => {
-                let _ = writeln!(s, "bisect_verdict: EMPTY BUCKET");
-            }
-        }
+        sections.push(format_bisect_verdict_card(verdict));
     }
-    s.trim_end_matches('\n').to_owned()
+
+    sections.join("\n\n")
+}
+
+fn format_bisect_verdict_card(verdict: &BisectVerdict) -> String {
+    let (badge, detail) = match verdict {
+        BisectVerdict::Culprit {
+            member,
+            index,
+            runs,
+        } => (
+            status_badge("CULPRIT", Palette::ERROR),
+            format!(
+                "{} (order position {}, confirmed in {runs} runs)",
+                styled_bold(member.as_str()),
+                index + 1
+            ),
+        ),
+        BisectVerdict::InteractingPair {
+            member_a,
+            member_b,
+            runs,
+        } => (
+            status_badge("INTERACTING PAIR", Palette::ERROR),
+            format!(
+                "{} + {} (confirmed in {runs} runs)",
+                styled_bold(member_a.as_str()),
+                styled_bold(member_b.as_str())
+            ),
+        ),
+        BisectVerdict::BaseAlreadyFails { runs } => (
+            status_badge("BASE FAILS", Palette::WARN),
+            format!("base already fails (confirmed in {runs} runs)"),
+        ),
+        BisectVerdict::Flaky { detail, runs } => (
+            status_badge("FLAKY", Palette::WARN),
+            format!("{detail} ({runs} runs)"),
+        ),
+        BisectVerdict::Empty => (
+            status_badge("EMPTY", Palette::MUTED),
+            "empty bucket".to_owned(),
+        ),
+    };
+    Card::new("bisect verdict")
+        .line(format!("{badge}  {detail}"))
+        .render()
 }
 
 fn format_pins_diff_human(out: &PinsDiffOutput) -> String {
-    let mut s = String::new();
-    let _ = writeln!(s, "diff: {} -> {}", out.from, out.to);
-    let _ = writeln!(s, "base_changed: {}", out.diff.base_changed);
-    let _ = writeln!(s, "tree_changed: {}", out.diff.tree_changed);
+    let summary = Card::new(format!("pins diff {} -> {}", out.from, out.to))
+        .line(styled_kv(
+            "base_changed",
+            &out.diff.base_changed.to_string(),
+        ))
+        .line(styled_kv(
+            "tree_changed",
+            &out.diff.tree_changed.to_string(),
+        ))
+        .line(styled_kv(
+            "changes",
+            &format!(
+                "+{} added, -{} removed, ~{} updated",
+                out.diff.added.len(),
+                out.diff.removed.len(),
+                out.diff.updated.len()
+            ),
+        ))
+        .render();
+
+    let total = out.diff.added.len() + out.diff.removed.len() + out.diff.updated.len();
+    if total == 0 {
+        return summary;
+    }
+
+    let mut table = Table::new(["Change", "PR", "Branch", "Head"]).align_col(1, Align::Right);
     for m in &out.diff.added {
-        let pr_label = m.pr.map_or(String::new(), |pr| format!("#{pr} "));
-        let _ = writeln!(s, "  + {pr_label}{} ({})", m.branch, m.head_sha.short());
+        let pr_label =
+            m.pr.map_or_else(|| styled_muted("-"), |pr| styled_accent(&format!("#{pr}")));
+        table = table.row([
+            status_badge("ADD", Palette::SUCCESS),
+            pr_label,
+            styled_bold(m.branch.as_str()),
+            styled_muted(m.head_sha.short()),
+        ]);
     }
     for m in &out.diff.removed {
-        let pr_label = m.pr.map_or(String::new(), |pr| format!("#{pr} "));
-        let _ = writeln!(s, "  - {pr_label}{} ({})", m.branch, m.head_sha.short());
+        let pr_label =
+            m.pr.map_or_else(|| styled_muted("-"), |pr| styled_accent(&format!("#{pr}")));
+        table = table.row([
+            status_badge("DEL", Palette::ERROR),
+            pr_label,
+            styled_bold(m.branch.as_str()),
+            styled_muted(m.head_sha.short()),
+        ]);
     }
     for u in &out.diff.updated {
-        let pr_label = u.pr.map_or(String::new(), |pr| format!("#{pr} "));
-        let _ = writeln!(
-            s,
-            "  ~ {pr_label}{} {} -> {}",
-            u.branch,
-            u.old_sha.short(),
-            u.new_sha.short()
-        );
+        let pr_label =
+            u.pr.map_or_else(|| styled_muted("-"), |pr| styled_accent(&format!("#{pr}")));
+        table = table.row([
+            status_badge("UPD", Palette::WARN),
+            pr_label,
+            styled_bold(u.branch.as_str()),
+            styled_muted(&format!("{} -> {}", u.old_sha.short(), u.new_sha.short())),
+        ]);
     }
-    s.trim_end_matches('\n').to_owned()
+
+    format!("{summary}\n\n{}", table.render())
 }
 
 fn format_push_human(plan: &PushPlan) -> String {
-    let mut s = String::new();
-    let mode = if plan.dry_run {
-        "DRY-RUN (pass --apply to push)"
+    let mode_badge = if plan.dry_run {
+        format!(
+            "{} {}",
+            status_badge("DRY-RUN", Palette::WARN),
+            styled_muted("(pass --apply to push)")
+        )
     } else {
-        "APPLIED"
+        status_badge("APPLIED", Palette::SUCCESS)
     };
     let repo_label = plan.repo.as_ref().map_or("(offline/local)", RepoId::as_str);
-    let _ = writeln!(s, "mode:    {mode}");
-    let _ = writeln!(s, "repo:    {repo_label}");
-    let _ = writeln!(s, "remote:  {}", plan.remote);
-    let _ = writeln!(
-        s,
-        "batches: {} ({} branches, max {} per push)",
-        plan.batches.len(),
-        plan.total_branches,
-        plan.max_branches_per_push
-    );
+    let summary = Card::new("bucket push")
+        .line(styled_kv("mode", &mode_badge))
+        .line(styled_kv("repo", &styled_bold(repo_label)))
+        .line(styled_kv("remote", plan.remote.as_str()))
+        .line(styled_kv(
+            "batches",
+            &format!(
+                "{} ({} branches, max {} per push)",
+                plan.batches.len(),
+                plan.total_branches,
+                plan.max_branches_per_push
+            ),
+        ))
+        .render();
+
+    if plan.batches.is_empty() {
+        return summary;
+    }
+
+    let mut table = Table::new(["Batch", "Branches", "Command"]).align_col(0, Align::Right);
     for batch in &plan.batches {
         let branches: Vec<BranchName> = batch.branches.iter().map(|b| b.branch.clone()).collect();
-        let _ = writeln!(
-            s,
-            "  batch {} [{}]: {}",
-            batch.batch,
+        table = table.row([
+            batch.batch.to_string(),
             format_branch_list(&branches),
-            batch.command
-        );
+            batch.command.clone(),
+        ]);
     }
-    s.trim_end_matches('\n').to_owned()
+
+    format!(
+        "{summary}\n\n{}\n{}",
+        section_heading("Push Batches", plan.batches.len()),
+        table.render()
+    )
 }
 
 fn format_partner(partner: &ConflictPartner) -> String {

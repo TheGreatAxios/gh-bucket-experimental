@@ -60,7 +60,7 @@ dependencies = [
 
 [[package]]
 name = "bucket-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "serde",
@@ -141,7 +141,7 @@ dependencies = [
 
 [[package]]
 name = "gh-bucket"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bucket-core",
  "clap",
@@ -154,7 +154,7 @@ dependencies = [
 
 [[package]]
 name = "git-bucket"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bucket-core",
  "clap",
@@ -273,14 +273,21 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "squelch"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6522be30aa2e4498c2d3577687b5ad577ddbc986cb8766212e8d89662aa418ba"
+checksum = "1d0d0ba4fff614e6e42ee33ffb399c90da9f73454f89f157a25bf2667184ebeb"
 dependencies = [
  "clap",
  "serde",
  "serde_json",
+ "squelch-style",
 ]
+
+[[package]]
+name = "squelch-style"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8e451f6db3398ec2e413046bb174919ea1bffd3b9794ccec9a75c1af580ed2d"
 
 [[package]]
 name = "strsim"

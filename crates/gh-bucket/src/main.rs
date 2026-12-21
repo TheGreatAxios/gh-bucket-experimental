@@ -1,7 +1,6 @@
 mod github;
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -17,6 +16,7 @@ use git_bucket::commands::{
 };
 use git_bucket::git::GitCli;
 use squelch::SquelchArgs;
+use squelch::style::{Align, Badge, Card, Palette, Style, Table};
 use thiserror::Error;
 
 use crate::github::{GithubError, LandPlan, MergeMethod, PrFetchFilter, PrSelection};
@@ -420,48 +420,89 @@ fn resolve_manifest_refs(
 }
 
 fn format_land_human(plan: &LandPlan) -> String {
-    let mut s = String::new();
-    let mode = if plan.dry_run {
-        "DRY-RUN (pass --apply to enqueue Wave 1, or --apply --wave <N>)"
+    let muted = |text: &str| Style::new().fg(Palette::MUTED).render(text);
+    let bold = |text: &str| Style::new().bold().render(text);
+    let accent = |text: &str| Style::new().fg(Palette::ACCENT).bold().render(text);
+    let kv = |label: &str, value: &str| format!("{}  {value}", muted(&format!("{label:<8}")));
+
+    let mode_badge = if plan.dry_run {
+        format!(
+            "{} {}",
+            Badge::new("DRY-RUN").fg(Palette::WARN).render(),
+            muted("(pass --apply to enqueue Wave 1, or --apply --wave <N>)")
+        )
     } else {
-        "APPLIED"
+        Badge::new("APPLIED").fg(Palette::SUCCESS).render()
     };
-    let _ = writeln!(s, "mode:   {mode}");
-    let _ = writeln!(s, "repo:   {}", plan.repo);
-    let _ = writeln!(s, "method: {}", plan.method.flag());
+
+    let mut card = Card::new("gh-bucket land")
+        .line(kv("mode", &mode_badge))
+        .line(kv("repo", &bold(plan.repo.as_str())))
+        .line(kv("method", plan.method.flag()));
     if let Some(wave) = plan.selected_wave {
-        let _ = writeln!(s, "target: wave {wave} only");
+        card = card.line(kv("target", &format!("wave {wave} only")));
     }
-    let _ = writeln!(s, "waves:  {} ({} PRs)", plan.waves.len(), plan.total_prs);
-    for wave in &plan.waves {
-        let prs = wave
-            .members
-            .iter()
-            .map(|m| format!("#{}", m.pr))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _ = writeln!(s, "  wave {} [{prs}]:", wave.wave);
-        for cmd in &wave.commands {
-            let _ = writeln!(s, "    {cmd}");
+    let summary = card
+        .line(kv(
+            "waves",
+            &format!("{} ({} PRs)", plan.waves.len(), plan.total_prs),
+        ))
+        .render();
+
+    let mut sections = vec![summary];
+
+    if !plan.waves.is_empty() {
+        let mut table = Table::new(["Wave", "PRs", "Commands"]).align_col(0, Align::Right);
+        for wave in &plan.waves {
+            let prs = wave
+                .members
+                .iter()
+                .map(|m| accent(&format!("#{}", m.pr)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            table = table.row([wave.wave.to_string(), prs, wave.commands.join("\n")]);
         }
+        sections.push(format!(
+            "{} {}\n{}",
+            accent("Merge Queue Waves"),
+            muted(&format!("({})", plan.waves.len())),
+            table.render()
+        ));
     }
+
     if !plan.results.is_empty() {
-        let _ = writeln!(s);
-        let _ = writeln!(
-            s,
-            "--- Enqueue Results (wave {}) ---",
-            plan.selected_wave.unwrap_or(1)
-        );
+        let mut table = Table::new(["Status", "PR", "Branch", "Detail"]).align_col(1, Align::Right);
         for res in &plan.results {
-            if res.enqueued {
-                let _ = writeln!(s, "  OK   PR #{} ({})", res.pr, res.branch);
+            let (badge, detail) = if res.enqueued {
+                (
+                    Badge::new("OK").fg(Palette::SUCCESS).render(),
+                    muted("enqueued"),
+                )
             } else {
-                let err = res.error.as_deref().unwrap_or("unknown error");
-                let _ = writeln!(s, "  FAIL PR #{} ({}): {err}", res.pr, res.branch);
-            }
+                (
+                    Badge::new("FAIL").fg(Palette::ERROR).render(),
+                    res.error.as_deref().unwrap_or("unknown error").to_owned(),
+                )
+            };
+            table = table.row([
+                badge,
+                accent(&format!("#{}", res.pr)),
+                bold(res.branch.as_str()),
+                detail,
+            ]);
         }
+        sections.push(format!(
+            "{} {}\n{}",
+            accent(&format!(
+                "Enqueue Results (wave {})",
+                plan.selected_wave.unwrap_or(1)
+            )),
+            muted(&format!("({})", plan.results.len())),
+            table.render()
+        ));
     }
-    s.trim_end_matches('\n').to_owned()
+
+    sections.join("\n\n")
 }
 
 fn main() -> ExitCode {
